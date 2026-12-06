@@ -1,0 +1,11 @@
+{
+  "name": "sonda-escritorio-unkernel",
+  "private": true,
+  "type": "module",
+  "description": "Sonda de viabilidad: el escritorio de unkernel en un Chromium de servidor sin GPU",
+  "license": "MIT",
+  "dependencies": {
+    "@mercuryworkshop/wisp-js": "0.5.3",
+    "playwright": "1.65.1"
+  }
+}

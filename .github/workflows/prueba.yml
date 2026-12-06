@@ -1,0 +1,133 @@
+name: prueba-escritorio
+
+# Prueba de viabilidad (evidencia, sin secretos): el escritorio de unkernel.dev
+# (web/ en el commit del release) en un Chromium de servidor sin GPU, con el
+# Wisp en su propio origen. Solo se lanza a mano.
+on:
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "humo (arranque, entorno y medidas básicas) o completa (apt, GL, wland, Firefox)"
+        type: choice
+        options: [completa, humo]
+        default: completa
+      mem:
+        description: "Memoria del invitado en MiB (si falla, la sonda reintenta con 1024)"
+        default: "2048"
+      cpus:
+        description: "CPU del invitado (SMP)"
+        default: "2"
+      variantes:
+        description: "JSON con las variantes del navegador"
+        default: '["headless","xvfb"]'
+
+permissions:
+  contents: write # solo para el respaldo de resultados en una rama si falla upload-artifact
+
+env:
+  UNKERNEL_SHA: b033dc7b5026b31c3eb8491ccb36559e5f2fc306
+  UNKERNEL_TAG: v0.3.0-261202-b033dc7
+
+jobs:
+  escritorio:
+    name: escritorio (${{ matrix.variante }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        variante: ${{ fromJSON(inputs.variantes) }}
+    env:
+      RESULTADOS: ${{ github.workspace }}/resultados
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          version: 12.14.0
+
+      - name: Máquina
+        run: |
+          mkdir -p "$RESULTADOS"
+          { nproc; free -m; df -h /; uname -a; node --version; cat /proc/cpuinfo | grep -m1 'model name'; } | tee "$RESULTADOS/maquina.txt"
+
+      - name: Clonar unkernel, colocar los artefactos del release y compilar web/
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/preparar.sh "$RUNNER_TEMP/unkernel"
+
+      - name: Instalar la sonda, Chromium de Playwright y Xvfb
+        working-directory: sonda
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          npx playwright install chromium-headless-shell || true
+          sudo apt-get install -y xvfb >/dev/null
+          npx playwright --version | tee "$RESULTADOS/playwright-version.txt"
+
+      - name: Levantar Nitro y el frente (página + Wisp en un solo origen)
+        run: |
+          cd "$RUNNER_TEMP/unkernel/web"
+          PORT=3000 HOST=127.0.0.1 nohup node .output/server/index.mjs > "$RESULTADOS/nitro.log" 2>&1 &
+          echo "NITRO_PID=$!" >> "$GITHUB_ENV"
+          cd "$GITHUB_WORKSPACE/sonda"
+          FRENTE_PUERTO=8080 NITRO_PUERTO=3000 nohup node frente.mjs > "$RESULTADOS/frente-wisp.log" 2>&1 &
+          echo "FRENTE_PID=$!" >> "$GITHUB_ENV"
+          for i in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:8080/ && break; sleep 1; done
+          curl -sS -D - -o /dev/null http://127.0.0.1:8080/ | tee "$RESULTADOS/cabeceras-pagina.txt"
+          echo "IP_LAN=$(hostname -I | awk '{print $1}')" >> "$GITHUB_ENV"
+
+      - name: Sonda (${{ matrix.variante }})
+        working-directory: sonda
+        env:
+          VARIANTE: ${{ matrix.variante }}
+          MODO: ${{ inputs.modo }}
+          MEM: ${{ inputs.mem }}
+          CPUS: ${{ inputs.cpus }}
+          ORIGEN: http://127.0.0.1:8080
+          SALIDA: ${{ github.workspace }}/resultados
+          FRENTE_LOG: ${{ github.workspace }}/resultados/frente-wisp.log
+        run: |
+          if [ "$VARIANTE" = xvfb ]; then
+            xvfb-run -a -s "-screen 0 1440x1000x24" node sonda.mjs
+          else
+            node sonda.mjs
+          fi
+
+      - name: Resumen
+        if: always()
+        run: |
+          node -e '
+          const i = require(process.argv[1]);
+          const l = [];
+          l.push(`variante ${i.variante}, modo ${i.modo}, ${i.minutosTotales} min, navegador ${i.navegador ?? "?"}`);
+          l.push(`elegido: ${JSON.stringify(i.elegido)}`);
+          for (const [k, v] of Object.entries(i.pasos)) l.push(`${v.ok ? "OK  " : "FALLO"} ${k} (${v.s ?? "-"} s)${v.error ? ": " + String(v.error).split("\n")[0].slice(0, 200) : ""}`);
+          console.log(l.join("\n"));
+          ' "$RESULTADOS/informe.json" | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Subir resultados
+        id: subir
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resultados-${{ matrix.variante }}
+          path: resultados/
+          retention-days: 30
+
+      - name: Respaldo en una rama si upload-artifact falla
+        if: always() && steps.subir.outcome == 'failure'
+        run: |
+          rama="resultados/${GITHUB_RUN_ID}-${{ matrix.variante }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q --orphan "$rama"
+          git rm -rq --cached . || true
+          git add -f resultados
+          git commit -qm "resultados del run ${GITHUB_RUN_ID} (${{ matrix.variante }})"
+          git push -q origin "$rama"
