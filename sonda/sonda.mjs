@@ -380,11 +380,11 @@ async function principal() {
 		await abrir(elegido.modo, elegido.banderas);
 		await page.goto("chrome://gpu", { timeout: 30000 });
 		await sleep(4000);
-		const texto = await ev(() => document.body?.innerText ?? "");
+		const texto = await ev(() => { const t = (n) => (n.shadowRoot ? t(n.shadowRoot) : "") + [...n.childNodes].map((c) => (c.nodeType === 3 ? c.textContent : c.nodeType === 1 || c.nodeType === 11 ? t(c) : "")).join(" "); return t(document.body).replace(/[ \t]+/g, " "); });
 		escribir("chrome-gpu.txt", texto);
 		await captura("00-chrome-gpu.png");
-		const linea = (re) => (texto.match(re) || [null])[0];
-		return { webgl2: linea(/^WebGL2:.*$/m), webgpu: linea(/^WebGPU:.*$/m), vulkan: linea(/^Vulkan:.*$/m), renderer: linea(/GL_RENDERER.*$/m) };
+		const corte = (re) => (texto.match(re) || [null])[0];
+		return { webgl2: corte(/WebGL2: \S+( \S+)?/), webgpu: corte(/WebGPU: \S+( \S+)?/), vulkan: corte(/Vulkan: \S+( \S+)?/), renderer: corte(/GL_RENDERER \S+.{0,120}/) };
 	});
 	await cerrar();
 
@@ -431,10 +431,10 @@ async function principal() {
 		if (foco.rect) { await clicCDP(foco.rect[0], foco.rect[1]); await sleep(200); }
 		await escribirCDP("uname -a");
 		await introCDP();
-		await page.waitForFunction((n) => /Linux \S+ \S+.*aarch64/.test(KW.windows.text(n)), terminal, { timeout: 60000, polling: 250 });
+		await page.waitForFunction((n) => /^Linux \S+ \d+\.\d+\S* #.*aarch64/m.test(KW.windows.text(n)), terminal, { timeout: 60000, polling: 250 });
 		const t = await textoTerm(terminal);
 		await captura("03-terminal-uname.png");
-		return { fichas: fichas.map((f) => `${f.id}:${f.etiqueta}`), ficha: ficha ? `${ficha.id}:${ficha.etiqueta}` : null, msClic, antes, despues, terminal, foco: foco.etiqueta, uname: t.match(/^.*Linux \S+ \S+.*aarch64.*$/m)?.[0] ?? null };
+		return { fichas: fichas.map((f) => `${f.id}:${f.etiqueta}`), ficha: ficha ? `${ficha.id}:${ficha.etiqueta}` : null, msClic, antes, despues, terminal, foco: foco.etiqueta, uname: t.match(/^Linux \S+ \d+\.\d+\S* #.*aarch64.*$/m)?.[0] ?? null, nota: "la ficha Terminal del Dock alterna: con la ventana enfocada la minimiza; KW.windows.select la restaura" };
 	});
 
 	// 5. Latencia de tecla (eco en la terminal) y de clic (Control Center) por CDP.
