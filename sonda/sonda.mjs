@@ -425,16 +425,21 @@ async function principal() {
 		await captura("02-dock-terminal.png");
 		const despues = await ev(() => ({ terminales: KW.windows.list(), ventanas: KW.wm?.list?.().map((w) => ({ id: w.id, titulo: w.title, min: w.minimized })) }));
 		terminal = despues.terminales.find((t) => t.current)?.n ?? 0;
-		await ev((n) => KW.windows.select(n), terminal);
-		await sleep(300);
-		const foco = await ev(() => ({ etiqueta: document.activeElement?.tagName, rect: (() => { const r = document.activeElement?.closest(".term, [id^=term], .terminal")?.getBoundingClientRect?.(); return r ? [r.x + r.width / 2, r.y + r.height / 2] : null; })() }));
-		if (foco.rect) { await clicCDP(foco.rect[0], foco.rect[1]); await sleep(200); }
+		// Solo CDP, como Hermes: si el clic minimizó la ventana, otro clic en la ficha la restaura; luego clic dentro de la terminal.
+		let segundoClic = false;
+		if (ficha && despues.ventanas?.some((w) => w.min)) { await clicCDP(ficha.x, ficha.y); segundoClic = true; await sleep(1200); }
+		const restaurada = await ev(() => KW.wm?.list?.().map((w) => ({ id: w.id, min: w.minimized })));
+		const dentro = await centro("#term");
+		if (dentro) { await clicCDP(dentro[0], dentro[1]); await sleep(300); }
+		let foco = await ev(() => document.activeElement?.tagName ?? null);
+		let soloCDP = foco === "TEXTAREA";
+		if (!soloCDP) { await ev((n) => KW.windows.select(n), terminal); await sleep(300); foco = await ev(() => document.activeElement?.tagName ?? null); }
 		await escribirCDP("uname -a");
 		await introCDP();
 		await page.waitForFunction((n) => /^Linux \S+ \d+\.\d+\S* #.*aarch64/m.test(KW.windows.text(n)), terminal, { timeout: 60000, polling: 250 });
 		const t = await textoTerm(terminal);
 		await captura("03-terminal-uname.png");
-		return { fichas: fichas.map((f) => `${f.id}:${f.etiqueta}`), ficha: ficha ? `${ficha.id}:${ficha.etiqueta}` : null, msClic, antes, despues, terminal, foco: foco.etiqueta, uname: t.match(/^Linux \S+ \d+\.\d+\S* #.*aarch64.*$/m)?.[0] ?? null, nota: "la ficha Terminal del Dock alterna: con la ventana enfocada la minimiza; KW.windows.select la restaura" };
+		return { fichas: fichas.map((f) => `${f.id}:${f.etiqueta}`), ficha: ficha ? `${ficha.id}:${ficha.etiqueta}` : null, msClic, antes, despues, segundoClic, restaurada, terminal, foco, soloCDP, uname: t.match(/^Linux \S+ \d+\.\d+\S* #.*aarch64.*$/m)?.[0] ?? null, nota: "la ficha Terminal del Dock alterna: con la ventana enfocada la minimiza; KW.windows.select la restaura" };
 	});
 
 	// 5. Latencia de tecla (eco en la terminal) y de clic (Control Center) por CDP.
@@ -512,6 +517,14 @@ async function principal() {
 		informe.screencast.push(r);
 		return r;
 	});
+	await paso("cpu-terminal-sin-screencast", 60000, async () => {
+		marcarFase("terminal-sin-screencast");
+		await enviar("clear; for i in $(seq 1 600); do date +%T.%N; sleep 0.03; done\r");
+		await sleep(16000);
+		await enviar("\x03");
+		await sleep(1500);
+		return { nota: "la misma carga que screencast-terminal, sin screencast: control de CPU (ver fases)" };
+	});
 	await paso("screencast-terminal", 90000, async () => {
 		marcarFase("screencast-terminal");
 		await enviar("clear; for i in $(seq 1 600); do date +%T.%N; sleep 0.03; done\r");
@@ -576,6 +589,9 @@ async function principal() {
 			await sleep(800);
 			ventana = await ev(() => document.getElementById("checks")?.innerText ?? null);
 			await captura("05-system-environment.png");
+			await ev(() => { const li = [...document.querySelectorAll("#checks li")].find((e) => /Guest GL/.test(e.textContent ?? "")); li?.scrollIntoView({ block: "center" }); });
+			await sleep(500);
+			await captura("05b-system-guest-gl.png");
 		} catch (e) { ventana = `no se pudo abrir: ${e.message}`; }
 		await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
 		await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
