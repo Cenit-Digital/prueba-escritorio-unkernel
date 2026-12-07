@@ -1,0 +1,80 @@
+name: Riesgo del PR
+
+# Clasifica cada PR en riesgo 0 (solo documentación), 1 (código corriente) o 2 (CI, arnés e instrucciones de los agentes,
+# migraciones, autenticación, pagos, secretos o infraestructura) con .harness/riesgo.mjs, por las rutas que toca y sin LLM,
+# y deja una sola etiqueta `riesgo:N`. Después comprueba la entrada del PR: título con gitmoji y sin ficheros de
+# credenciales. Qué hace cada nivel al fusionar, y cómo se aprueba un riesgo 2, lo decide quien fusiona (docs/riesgo.md).
+# Si el clasificador falla, el job falla (bash con pipefail): nunca queda una etiqueta vieja en verde.
+#
+# Usa `pull_request_target` A PROPÓSITO: corre la versión del clasificador y de harness.config.json que está en la rama
+# base, así que un PR no puede rebajarse el nivel tocando sus propias reglas, y puede etiquetar. SEGURIDAD: hace checkout
+# de la rama BASE (nunca del código del PR) y lee los ficheros del PR por la API: no ejecuta nada del PR.
+#
+# Dos jobs con los mismos pasos (anclas YAML) y la condición contraria; un job saltado no gasta minutos. Con la variable de
+# repo CI_RUNNER=cenit-runners corre el gemelo en los runners propios (ARC exige `container:`; imagen oficial de Node por digest).
+
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write # crear y aplicar etiquetas
+
+concurrency:
+  group: riesgo-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  clasificar:
+    name: Riesgo del PR
+    if: vars.CI_RUNNER != 'cenit-runners'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - &checkout_base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - &setup_node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false # sin caché automático: falla con "packageManager: pnpm" (ver pr-body.yml)
+      - &clasificar
+        name: Clasificar y etiquetar
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          node .harness/riesgo.mjs --pr "$PR" --repo "$REPO" --etiquetar | tee -a "$GITHUB_STEP_SUMMARY"
+      - &entrada
+        # Lo que entra por el PR, también desde la rama base y por la API (.harness/guarda.mjs): el título lleva
+        # gitmoji (es el asunto del squash; los PR de bots no se comprueban) y ningún fichero añadido o cambiado tiene
+        # nombre de credencial (.env, .env.*, *.pem, *.key, secrets/; los .env.example/.sample/.template/.simulado sí).
+        name: Título con gitmoji y sin ficheros de credenciales
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_AUTOR_TIPO: ${{ github.event.pull_request.user.type }}
+        run: node .harness/guarda.mjs entrada --repo "$REPO" --pr "$PR"
+
+  clasificar-propio:
+    name: Riesgo del PR (runners propios)
+    if: vars.CI_RUNNER == 'cenit-runners'
+    runs-on: cenit-runners
+    timeout-minutes: 10
+    container:
+      image: docker.io/library/node:22-bookworm@sha256:82693da96a4e38b8c0e2bf0c5df58fcb86d2d25e5a235c07748f09bfa38567c2
+    steps:
+      - *checkout_base
+      - *setup_node
+      - *clasificar
+      - *entrada
