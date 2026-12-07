@@ -1,0 +1,73 @@
+name: Deriva del arnés
+
+# Una vez por semana compara este repo con la última versión publicada de la plantilla (scripts/harness-upgrade.mjs
+# --check, solo lectura) y mantiene UNA incidencia abierta mientras haya deriva (.harness/ci-report.mjs: la abre o la
+# actualiza si hay deriva y la cierra cuando se pone al día). Nunca actualiza nada por su cuenta: la actualización es un
+# PR que se prepara con `node scripts/harness-upgrade.mjs --plan` y se aplica con `--apply --plan-id <id>`.
+#
+# Un solo job: con la variable de repo CI_RUNNER=cenit-runners corre en los runners propios (ARC exige `container:`), y si
+# no, en los de GitHub con la misma imagen oficial de Node por digest (trae git para clonar la plantilla).
+
+on:
+  schedule:
+    - cron: "41 5 * * 1" # lunes, UTC, sin garantía de puntualidad
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: harness-drift
+  cancel-in-progress: false
+
+jobs:
+  deriva:
+    name: Deriva frente a la plantilla
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.CI_RUNNER == 'cenit-runners' && 'cenit-runners' || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    container:
+      image: docker.io/library/node:22-bookworm@sha256:82693da96a4e38b8c0e2bf0c5df58fcb86d2d25e5a235c07748f09bfa38567c2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # actions/checkout autoriza el directorio en un HOME temporal que desaparece al acabar su paso; aquí HOME es /github/home
+      # y el checkout pertenece a otro uid, así que git se niega a leerlo («dubious ownership») y el comparador no puede listar
+      # los ficheros rastreados, no adapta el manifiesto y da una deriva falsa (v0.8.3).
+      - name: Autorizar el checkout montado en este job
+        run: |
+          index=${GIT_CONFIG_COUNT:-0}
+          {
+            echo "GIT_CONFIG_COUNT=$((index + 1))"
+            echo "GIT_CONFIG_KEY_$index=safe.directory"
+            echo "GIT_CONFIG_VALUE_$index=$(pwd -P)"
+          } >> "$GITHUB_ENV"
+      - name: Comparar con la plantilla
+        id: check
+        shell: bash
+        env:
+          NO_COLOR: "1"
+        run: |
+          set +e
+          node scripts/harness-upgrade.mjs --check | tee -a "$GITHUB_STEP_SUMMARY"
+          code=${PIPESTATUS[0]}
+          set -e
+          case "$code" in
+            0) echo "status=success" >> "$GITHUB_OUTPUT" ;;
+            1) echo "status=failure" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::No se pudo comparar con la plantilla (salida $code)"; exit "$code" ;;
+          esac
+      - name: Abrir, actualizar o cerrar la incidencia
+        if: github.event_name == 'schedule'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.workflow }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STATUS: ${{ steps.check.outputs.status }}
+        run: >-
+          node .harness/ci-report.mjs --event schedule --branch main --workflow "$WORKFLOW" --status "$STATUS" --run-url "$RUN_URL"
+          --texto-fallo "El arnés de este repo no está al día con la plantilla. No es un fallo de código ni hay nada que revertir: prepara un PR con node scripts/harness-upgrade.mjs --plan y --apply --plan-id <id>."
+          --texto-ok "El arnés vuelve a estar al día con la plantilla."

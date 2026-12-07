@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "r=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f \"$r/.harness/guarda.mjs\" ] && node \"$r/.harness/guarda.mjs\" codex || true",
+            "timeout": 10,
+            "statusMessage": "Guarda del arnés"
+          }
+        ]
+      }
+    ]
+  }
+}
