@@ -36,12 +36,16 @@ jobs:
       - &checkout_base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          # El último commit de la rama por defecto, del que sale también este workflow (en pull_request_target, github.sha).
+          # No `pull_request.base.sha`: es la base de cuando se abrió o se empujó la PR, y a una PR anterior a una versión
+          # que añade un script le faltaría (KI#1010 y Nodo#210, «Cannot find module …/.harness/guarda.mjs»). Nunca la
+          # cabeza de la PR: es código sin revisar con el token de escritura (v0.8.5, #108).
+          ref: ${{ github.sha }}
           persist-credentials: false
       - &setup_node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
           package-manager-cache: false # sin caché automático: falla con "packageManager: pnpm" (ver pr-body.yml)
       - &clasificar
         name: Clasificar y etiquetar
@@ -72,7 +76,7 @@ jobs:
     runs-on: cenit-runners
     timeout-minutes: 10
     container:
-      image: docker.io/library/node:22-bookworm@sha256:82693da96a4e38b8c0e2bf0c5df58fcb86d2d25e5a235c07748f09bfa38567c2
+      image: docker.io/library/node:26-bookworm@sha256:9f86aa4ebc43c4d83c6c53ed61ec5b969a5204c6c59af9ff36a1d566b9b6218f
     steps:
       - *checkout_base
       - *setup_node
