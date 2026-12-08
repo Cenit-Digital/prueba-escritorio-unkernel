@@ -264,6 +264,24 @@ function mergedManifest(templateText, projectText, m) {
   return changed ? `${JSON.stringify(out, null, 2)}\n` : templateText;
 }
 
+/** Forma canónica de un manifiesto: claves y listas de rutas ordenadas. Sus categorías son conjuntos (v0.8.5). */
+function canonical(v) {
+  if (Array.isArray(v)) {
+    const c = v.map(canonical);
+    return c.every((x) => typeof x === 'string') ? [...c].sort() : c;
+  }
+  if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])]));
+  return v;
+}
+
+/**
+ * ¿Mismo manifiesto, salvo el orden de las rutas y el formato? Una entrada propia añadida donde le toca, y no al final, no
+ * es deriva: la deriva semanal la marcaba y el guardián de la org dejaba el repo fuera por eso (Nodo y Radio, 08-12-2026).
+ */
+function sameManifest(a, b) {
+  try { return JSON.stringify(canonical(JSON.parse(a))) === JSON.stringify(canonical(JSON.parse(b))); } catch { return a === b; }
+}
+
 /** {version, perfil} del versionFile del proyecto, o null si no existe; aborta si no es JSON válido. */
 function readVersion(rel) {
   const p = path.join(ROOT, rel);
@@ -382,7 +400,7 @@ async function main() {
       if (f === MANIFEST) {
         // El manifiesto es de la plantilla, pero las entradas `project` que el derivado añadió son suyas: se conservan.
         const next = mergedManifest(read(path.join(tmp, f)), read(mine), m);
-        if (read(mine) !== next) { fail(`difiere: ${f}`); drift++; todo.set(f, next); differs.push(f); }
+        if (!sameManifest(read(mine), next)) { fail(`difiere: ${f}`); drift++; todo.set(f, next); differs.push(f); }
         continue;
       }
       if (read(mine) !== read(path.join(tmp, f))) { fail(`difiere: ${f}`); drift++; todo.set(f, true); differs.push(f); }
